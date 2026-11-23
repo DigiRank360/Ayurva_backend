@@ -2,12 +2,25 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const crypto = require('crypto');
 const mongoose = require('mongoose');
+const AffiliateProfile = require('../models/AffiliateProfile');
+const Cart = require('../models/Cart');
 const { fromMinorUnits, percentageOfMinorUnits, toMinorUnits } = require('../utils/affiliateMoney');
 const { verifyTotp } = require('../utils/totp');
 const { encryptSupportNote, decryptSupportNote } = require('../utils/affiliateSupportCrypto');
 const { isValidRazorpaySignature } = require('../services/retailPaymentService');
 const { optionalProtect, requireAffiliateRoles } = require('../middleware/affiliateAuthorization');
 const { protect } = require('../middleware/authMiddleware');
+
+test('affiliate profile and cart indexes match their unique index definitions', () => {
+    const affiliateIdIndexes = AffiliateProfile.schema.indexes().filter(([keys]) => keys.affiliateId);
+    const referralCodeIndexes = AffiliateProfile.schema.indexes().filter(([keys]) => keys.referralCode);
+    const cartIndexes = Cart.schema.indexes();
+
+    assert.deepEqual(affiliateIdIndexes, [[{ affiliateId: 1 }, { unique: true, sparse: true }]]);
+    assert.deepEqual(referralCodeIndexes, [[{ referralCode: 1 }, { unique: true, sparse: true }]]);
+    assert.equal(cartIndexes.filter(([keys]) => keys.user).length, 1);
+    assert.equal(cartIndexes.filter(([keys]) => keys.sessionId).length, 1);
+});
 
 test('affiliate money uses exact paise and basis-point rounding', () => {
     assert.equal(toMinorUnits(mongoose.Types.Decimal128.fromString('12.30')), 1230);

@@ -5,15 +5,12 @@ const cartSchema = mongoose.Schema({
     // For logged-in users
     user: {
         type: mongoose.Schema.Types.ObjectId,
-        ref: 'User',
-        sparse: true // Allows null for guest carts
+        ref: 'User'
     },
 
     // For guest users (before login)
     sessionId: {
-        type: String,
-        sparse: true, // Allows null for logged-in user carts
-        index: true
+        type: String
     },
 
     items: [{
