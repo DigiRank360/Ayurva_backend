@@ -5,6 +5,8 @@ const AffiliateReferralLink = require('../models/AffiliateReferralLink');
 const AffiliateReferralEvent = require('../models/AffiliateReferralEvent');
 const AffiliateAttribution = require('../models/AffiliateAttribution');
 const AffiliateCampaign = require('../models/AffiliateCampaign');
+const AffiliateVideoCampaign = require('../models/AffiliateVideoCampaign');
+const AffiliateVideo = require('../models/AffiliateVideo');
 const AffiliateRewardWindow = require('../models/AffiliateRewardWindow');
 const AffiliateVisitorRewardLock = require('../models/AffiliateVisitorRewardLock');
 const AffiliateDailyCap = require('../models/AffiliateDailyCap');
@@ -96,6 +98,7 @@ async function trackReferralVisit(req, res, token) {
             referral: referral._id,
             affiliate: affiliate._id,
             campaign: referral.campaign,
+            videoCampaign: referral.videoCampaign,
             visitorKey: hashVisitorId(String(req.user._id)),
             visitorUser: req.user._id,
             eventType: 'CLICK',
@@ -118,6 +121,7 @@ async function trackReferralVisit(req, res, token) {
         referral: referral._id,
         affiliate: affiliate._id,
         campaign: referral.campaign,
+        videoCampaign: referral.videoCampaign,
         visitorKey,
         visitorUser: req.user?._id || null,
         eventType: 'CLICK',
@@ -150,7 +154,7 @@ async function trackReferralVisit(req, res, token) {
         after: { eventType: 'CLICK', affiliate: affiliate._id },
         req,
     });
-    return { tracked: true, eventId: event._id, campaignId: referral.campaign };
+    return { tracked: true, eventId: event._id, campaignId: referral.campaign, videoCampaignId: referral.videoCampaign };
 }
 
 async function captureCustomerAttribution({ customer, affiliate, referral, eventAt, config, session }) {
@@ -225,6 +229,57 @@ async function startVideoSession(userId, token, req) {
         && req.body?.consentVersion === config.referralConsentVersion;
     if (!hasConsent) throw referralError('Current referral-tracking consent is required.', 403);
     const referral = await AffiliateReferralLink.findOne({ token, active: true });
+    if (referral?.kind === 'VIDEO_CAMPAIGN') {
+        if (!userId) throw referralError('Sign in with a phone-verified account to qualify for this video reward.', 401);
+        const User = require('../models/User');
+        const now = new Date();
+        const user = await User.findById(userId).select('phoneVerifiedAt');
+        if (!user?.phoneVerifiedAt) throw referralError('Verify your mobile number before watching for a reward.', 403);
+        const [affiliate, campaign, window] = await Promise.all([
+            AffiliateProfile.findOne({ _id: referral.affiliate, status: 'ACTIVE' }),
+            AffiliateVideoCampaign.findOne({
+                _id: referral.videoCampaign,
+                status: 'ACTIVE',
+                startsAt: { $lte: now },
+                endsAt: { $gt: now },
+            }).populate({ path: 'video', match: { active: true }, select: 'durationSeconds' }),
+            AffiliateRewardWindow.findOne({
+                affiliate: referral.affiliate,
+                status: 'ACTIVE',
+                startsAt: { $lte: now },
+                endsAt: { $gt: now },
+            }).sort({ endsAt: -1 }),
+        ]);
+        if (!affiliate || !campaign?.video || !window) {
+            throw referralError('Video rewards are not available for this affiliate or campaign.', 409);
+        }
+        if (String(affiliate.user) === String(userId)) throw referralError('Affiliate self-referrals are not eligible.', 403);
+        const visitorKey = hashVisitorId(`user:${userId}`);
+        const event = await AffiliateReferralEvent.create({
+            referral: referral._id,
+            affiliate: affiliate._id,
+            videoCampaign: campaign._id,
+            visitorKey,
+            visitorUser: userId,
+            eventType: 'VIDEO_START',
+            eventAt: now,
+            status: 'RECORDED',
+        });
+        const sessionToken = jwt.sign({
+            event: event._id.toString(),
+            affiliate: affiliate._id.toString(),
+            videoCampaign: campaign._id.toString(),
+            purpose: 'affiliate-video-campaign-session',
+        }, process.env.JWT_SECRET, { expiresIn: `${Math.min(config.attributionWindowDays, 2)}d` });
+        event.videoSessionHash = crypto.createHash('sha256').update(sessionToken).digest('hex');
+        await event.save();
+        return {
+            sessionToken,
+            expiresInSeconds: Math.min(config.attributionWindowDays, 2) * 86400,
+            durationSeconds: campaign.video.durationSeconds,
+            minimumCompletionPercent: campaign.minimumCompletionPercent,
+        };
+    }
     if (!referral || !['VIDEO', 'CAMPAIGN'].includes(referral.kind) || !referral.campaign) {
         throw referralError('Video referral link not found.', 404);
     }
@@ -278,6 +333,9 @@ async function recordVideoProgress(userId, sessionToken, milestone) {
     } catch (error) {
         if (error.name === 'JsonWebTokenError' || error.name === 'TokenExpiredError') throw referralError('Video session is invalid or expired.', 401);
         throw error;
+    }
+    if (claims.purpose === 'affiliate-video-campaign-session') {
+        return recordVideoCampaignProgress(userId, claims, sessionToken, milestone, config);
     }
     if (claims.purpose !== 'affiliate-video-session') throw referralError('Invalid video session.', 401);
     const { sequence, index } = nextVideoMilestone(milestone);
@@ -474,6 +532,223 @@ async function recordVideoProgress(userId, sessionToken, milestone) {
         accepted: true,
         qualified: rewardEvent.status === 'PENDING_REVIEW',
         status: rewardEvent.status,
+        eventId: rewardEvent._id,
+        rewardAmount: rewardEvent.rewardAmount,
+    };
+}
+
+async function recordVideoCampaignProgress(userId, claims, sessionToken, milestone, config) {
+    if (!userId) throw referralError('Sign in with a phone-verified account to qualify for this video reward.', 401);
+    const User = require('../models/User');
+    const user = await User.findById(userId).select('phoneVerifiedAt');
+    if (!user?.phoneVerifiedAt) throw referralError('Verify your mobile number before continuing.', 403);
+    const milestonePercent = { VIDEO_25: 25, VIDEO_50: 50, VIDEO_75: 75 };
+    if (milestone !== 'VIDEO_COMPLETE' && !milestonePercent[milestone]) {
+        throw referralError('Invalid video milestone.');
+    }
+
+    const sessionHash = crypto.createHash('sha256').update(sessionToken).digest('hex');
+    const start = await AffiliateReferralEvent.findOne({
+        _id: claims.event,
+        eventType: 'VIDEO_START',
+        videoCampaign: claims.videoCampaign,
+    }).select('+visitorKey +videoSessionHash');
+    if (!start || !start.videoSessionHash || start.videoSessionHash !== sessionHash
+        || String(start.affiliate) !== claims.affiliate || String(start.visitorUser) !== String(userId)) {
+        throw referralError('Video session was not found or belongs to another account.', 403);
+    }
+
+    const now = new Date();
+    const campaign = await AffiliateVideoCampaign.findOne({
+        _id: claims.videoCampaign,
+        status: 'ACTIVE',
+        startsAt: { $lte: now },
+        endsAt: { $gt: now },
+    }).populate({ path: 'video', match: { active: true }, select: 'durationSeconds' });
+    if (!campaign?.video) throw referralError('This video campaign is no longer available.', 409);
+    const isComplete = milestone === 'VIDEO_COMPLETE';
+    const percent = isComplete ? campaign.minimumCompletionPercent : milestonePercent[milestone];
+    if (percent >= campaign.minimumCompletionPercent && !isComplete) {
+        throw referralError('Only progress milestones below the reward threshold are accepted.');
+    }
+    const requiredMilestones = [25, 50, 75].filter((value) => value < percent);
+    const priorEvents = await AffiliateReferralEvent.find({
+        videoSessionHash: start.videoSessionHash,
+        eventType: { $in: ['VIDEO_25', 'VIDEO_50', 'VIDEO_75'] },
+    }).select('eventType');
+    const completedMilestones = new Set(priorEvents.map((event) => milestonePercent[event.eventType]));
+    if (requiredMilestones.some((value) => !completedMilestones.has(value))) {
+        throw referralError('Video milestones must be recorded in order.', 409);
+    }
+    const previous = await AffiliateReferralEvent.findOne({
+        videoSessionHash: start.videoSessionHash,
+        eventType: milestone,
+    });
+    if (previous) {
+        const existingReward = isComplete
+            ? await AffiliateReferralEvent.findOne({ videoSessionHash: `${start.videoSessionHash}:reward`, eventType: 'REWARD_QUALIFIED' })
+            : null;
+        if (existingReward) return { accepted: true, duplicate: true, qualified: true, status: existingReward.status, eventId: existingReward._id };
+        if (!isComplete) return { accepted: true, duplicate: true, milestone };
+    }
+
+    const elapsedSeconds = Math.floor((now.getTime() - start.eventAt.getTime()) / 1000);
+    if (elapsedSeconds < Math.ceil(campaign.video.durationSeconds * percent / 100)) {
+        throw referralError('Video progress does not meet the server-side timing requirement.', 400);
+    }
+    let progressEvent = previous;
+    if (!progressEvent) {
+        try {
+            [progressEvent] = await AffiliateReferralEvent.create([{
+                referral: start.referral,
+                affiliate: start.affiliate,
+                videoCampaign: campaign._id,
+                visitorKey: start.visitorKey,
+                visitorUser: start.visitorUser,
+                eventType: milestone,
+                eventAt: now,
+                watchSeconds: elapsedSeconds,
+                status: 'RECORDED',
+                videoSessionHash: start.videoSessionHash,
+            }]);
+        } catch (error) {
+            if (error.code !== 11000) throw error;
+            return { accepted: true, duplicate: true, milestone };
+        }
+    }
+    if (!isComplete) return { accepted: true, milestone, eventId: progressEvent._id };
+
+    const cutoff = new Date(now.getTime() - config.visitorUniquenessDays * 86400000);
+    const alreadyRewarded = await AffiliateReferralEvent.exists({
+        affiliate: start.affiliate,
+        visitorKey: start.visitorKey,
+        eventType: 'REWARD_QUALIFIED',
+        eventAt: { $gte: cutoff },
+    });
+    if (alreadyRewarded) {
+        progressEvent.status = 'DUPLICATE';
+        progressEvent.reasonCode = 'VISITOR_ALREADY_REWARDED';
+        await progressEvent.save();
+        return { accepted: true, qualified: false, reason: 'DUPLICATE_VISITOR', eventId: progressEvent._id };
+    }
+
+    const rewardMinor = require('../utils/affiliateMoney').toMinorUnits(campaign.rewardAmount);
+    const { getIndiaDateKey } = require('../utils/affiliateTime');
+    const indiaDateKey = getIndiaDateKey(now);
+    const { fromMinorUnits } = require('../utils/affiliateMoney');
+    let rewardEvent;
+    try {
+        rewardEvent = await runInTransaction(async (session) => {
+            const [activeAffiliate, activeWindow] = await Promise.all([
+                AffiliateProfile.findOne({ _id: start.affiliate, status: 'ACTIVE' }).select('_id').session(session),
+                AffiliateRewardWindow.exists({
+                    affiliate: start.affiliate,
+                    status: 'ACTIVE',
+                    startsAt: { $lte: now },
+                    endsAt: { $gt: now },
+                }).session(session),
+            ]);
+            if (!activeAffiliate || !activeWindow) {
+                progressEvent.status = 'CAP_EXCEEDED';
+                progressEvent.reasonCode = 'AFFILIATE_REWARD_WINDOW_INACTIVE';
+                await progressEvent.save({ session });
+                return progressEvent;
+            }
+            const lock = await AffiliateVisitorRewardLock.findOne({
+                affiliate: start.affiliate,
+                visitorKey: start.visitorKey,
+            }).select('+visitorKey').session(session);
+            if (lock && lock.expiresAt > now) {
+                progressEvent.status = 'DUPLICATE';
+                progressEvent.reasonCode = 'VISITOR_ALREADY_REWARDED';
+                await progressEvent.save({ session });
+                return progressEvent;
+            }
+
+            const claimedCampaign = await AffiliateVideoCampaign.findOneAndUpdate({
+                _id: campaign._id,
+                rewardAmount: campaign.rewardAmount,
+                status: 'ACTIVE',
+                startsAt: { $lte: now },
+                endsAt: { $gt: now },
+                $expr: {
+                    $and: [
+                        { $lt: [{ $ifNull: ['$committedEligibleViews', 0] }, '$maximumEligibleViews'] },
+                        { $lte: [
+                            { $add: [{ $ifNull: ['$committedBudgetMinor', 0] }, rewardMinor] },
+                            { $toLong: { $multiply: ['$budget', 100] } },
+                        ] },
+                    ],
+                },
+            }, {
+                $inc: { committedEligibleViews: 1, committedBudgetMinor: rewardMinor },
+            }, { new: true, session });
+            if (!claimedCampaign) {
+                progressEvent.status = 'CAP_EXCEEDED';
+                progressEvent.reasonCode = 'CAMPAIGN_LIMIT_REACHED';
+                await progressEvent.save({ session });
+                return progressEvent;
+            }
+
+            const [qualified] = await AffiliateReferralEvent.create([{
+                referral: start.referral,
+                affiliate: start.affiliate,
+                videoCampaign: campaign._id,
+                visitorKey: start.visitorKey,
+                visitorUser: start.visitorUser,
+                eventType: 'REWARD_QUALIFIED',
+                eventAt: now,
+                watchSeconds: elapsedSeconds,
+                status: 'PENDING_REVIEW',
+                dailyKey: indiaDateKey,
+                rewardAmount: fromMinorUnits(rewardMinor),
+                videoSessionHash: `${start.videoSessionHash}:reward`,
+            }], { session });
+            if (lock) {
+                const updatedLock = await AffiliateVisitorRewardLock.findOneAndUpdate(
+                    { _id: lock._id, expiresAt: { $lte: now } },
+                    { $set: { event: qualified._id, expiresAt: new Date(now.getTime() + config.visitorUniquenessDays * 86400000) } },
+                    { new: true, session },
+                );
+                if (!updatedLock) throw referralError('Visitor reward was concurrently claimed.', 409);
+            } else {
+                await AffiliateVisitorRewardLock.create([{
+                    affiliate: start.affiliate,
+                    visitorKey: start.visitorKey,
+                    event: qualified._id,
+                    expiresAt: new Date(now.getTime() + config.visitorUniquenessDays * 86400000),
+                }], { session });
+            }
+            await postEntry({
+                affiliate: start.affiliate,
+                idempotencyKey: `video:${qualified._id}:pending`,
+                sourceType: 'VIDEO_REWARD',
+                sourceId: qualified._id,
+                bucket: 'PENDING',
+                direction: 'CREDIT',
+                amountMinor: rewardMinor,
+                description: 'Pending qualified video campaign reward.',
+                session,
+            });
+            return qualified;
+        });
+    } catch (error) {
+        if (error.code === 11000) {
+            const duplicateReward = await AffiliateReferralEvent.findOne({
+                videoSessionHash: `${start.videoSessionHash}:reward`,
+                eventType: 'REWARD_QUALIFIED',
+            });
+            if (duplicateReward) {
+                return { accepted: true, duplicate: true, qualified: true, status: duplicateReward.status, eventId: duplicateReward._id };
+            }
+        }
+        throw error;
+    }
+    return {
+        accepted: true,
+        qualified: rewardEvent.status === 'PENDING_REVIEW',
+        status: rewardEvent.status,
+        reason: rewardEvent.reasonCode,
         eventId: rewardEvent._id,
         rewardAmount: rewardEvent.rewardAmount,
     };

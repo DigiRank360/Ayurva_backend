@@ -395,8 +395,19 @@ async function reviewVideoReward({ eventId, decision, reason, actor, req }) {
                 createdBy: actor,
                 session,
             });
+            if (event.videoCampaign) {
+                const amountMinor = toMinorUnits(event.rewardAmount);
+                const released = await require('../models/AffiliateVideoCampaign').findOneAndUpdate({
+                    _id: event.videoCampaign,
+                    committedEligibleViews: { $gt: 0 },
+                    committedBudgetMinor: { $gte: amountMinor },
+                }, {
+                    $inc: { committedEligibleViews: -1, committedBudgetMinor: -amountMinor },
+                }, { new: true, session });
+                if (!released) throw settlementError('The reserved video campaign budget could not be released.', 500);
+            }
         }
-        if (event.dailyKey) {
+        if (event.dailyKey && !event.videoCampaign) {
             const config = await assertAffiliateFeatureEnabled(session);
             if (config.dailyCapMode === 'RESERVE_ON_RECEIPT') {
                 await AffiliateDailyCap.updateOne(

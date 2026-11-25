@@ -120,15 +120,16 @@ async function listActivePackages() {
     }).sort({ code: 1, version: -1 }).lean();
 }
 
-async function createReferralLink(userId, { kind, packageId, campaignId }, req) {
+async function createReferralLink(userId, { kind, packageId, campaignId, videoCampaignId }, req) {
     await assertAffiliateFeatureEnabled();
     const affiliate = await AffiliateProfile.findOne({ user: userId, status: 'ACTIVE' });
     if (!affiliate) throw affiliateError('Only active affiliates can create referral links.', 403);
     const linkKind = String(kind || 'GENERAL').toUpperCase();
-    if (!['GENERAL', 'VIDEO', 'PACKAGE', 'CAMPAIGN'].includes(linkKind)) throw affiliateError('Invalid referral link type.');
+    if (!['GENERAL', 'VIDEO', 'PACKAGE', 'CAMPAIGN', 'VIDEO_CAMPAIGN'].includes(linkKind)) throw affiliateError('Invalid referral link type.');
 
     let packageRecord = null;
     let campaign = null;
+    let videoCampaign = null;
     if (linkKind === 'PACKAGE') {
         packageRecord = packageId
             ? await AffiliatePackage.findOne({ _id: packageId, active: true })
@@ -142,6 +143,32 @@ async function createReferralLink(userId, { kind, packageId, campaignId }, req) 
             : null;
         if (!campaign) throw affiliateError('Select an active campaign for this referral link.');
     }
+    if (linkKind === 'VIDEO_CAMPAIGN') {
+        const AffiliateVideoCampaign = require('../models/AffiliateVideoCampaign');
+        const now = new Date();
+        const rewardWindow = await AffiliateRewardWindow.exists({
+            affiliate: affiliate._id,
+            status: 'ACTIVE',
+            startsAt: { $lte: now },
+            endsAt: { $gt: now },
+        });
+        if (!rewardWindow) throw affiliateError('An active affiliate reward window is required for video links.', 409);
+        videoCampaign = videoCampaignId
+            ? await AffiliateVideoCampaign.findOne({
+                _id: videoCampaignId,
+                status: 'ACTIVE',
+                startsAt: { $lte: now },
+                endsAt: { $gt: now },
+            }).populate({ path: 'video', match: { active: true }, select: '_id' })
+            : null;
+        if (!videoCampaign || !videoCampaign.video) throw affiliateError('Select an available video campaign.');
+        const rewardMinor = require('../utils/affiliateMoney').toMinorUnits(videoCampaign.rewardAmount);
+        const budgetMinor = require('../utils/affiliateMoney').toMinorUnits(videoCampaign.budget);
+        if ((videoCampaign.committedEligibleViews || 0) >= videoCampaign.maximumEligibleViews
+            || (videoCampaign.committedBudgetMinor || 0) + rewardMinor > budgetMinor) {
+            throw affiliateError('This video campaign has reached its reward limit.', 409);
+        }
+    }
 
     const link = await AffiliateReferralLink.create({
         affiliate: affiliate._id,
@@ -149,6 +176,7 @@ async function createReferralLink(userId, { kind, packageId, campaignId }, req) 
         kind: linkKind,
         package: packageRecord?._id || null,
         campaign: campaign?._id || null,
+        videoCampaign: videoCampaign?._id || null,
         createdBy: userId,
     });
     await writeAudit({
@@ -156,7 +184,7 @@ async function createReferralLink(userId, { kind, packageId, campaignId }, req) 
         action: 'AFFILIATE_REFERRAL_LINK_CREATED',
         resourceType: 'AffiliateReferralLink',
         resourceId: link._id,
-        after: { kind: link.kind, package: link.package, campaign: link.campaign },
+        after: { kind: link.kind, package: link.package, campaign: link.campaign, videoCampaign: link.videoCampaign },
         req,
     });
     return link;
@@ -216,6 +244,7 @@ async function getAffiliateDashboard(userId) {
     const referralLinks = await AffiliateReferralLink.find({ affiliate: profile._id, active: true })
         .populate('package', 'code name version')
         .populate('campaign', 'name slug')
+        .populate('videoCampaign', 'name')
         .sort({ createdAt: -1 })
         .lean();
     return {
@@ -251,7 +280,9 @@ async function listAffiliateActivity(userId, { page = 1, limit = 25 } = {}) {
     const safeLimit = Math.max(1, Math.min(Number.parseInt(limit, 10) || 25, 100));
     const filter = { affiliate: profile._id };
     const [events, total] = await Promise.all([
-        AffiliateReferralEvent.find(filter).select('-visitorKey -videoSessionHash').sort({ eventAt: -1 }).skip((safePage - 1) * safeLimit).limit(safeLimit).lean(),
+        AffiliateReferralEvent.find(filter).select('-visitorKey -videoSessionHash')
+            .populate('videoCampaign', 'name')
+            .sort({ eventAt: -1 }).skip((safePage - 1) * safeLimit).limit(safeLimit).lean(),
         AffiliateReferralEvent.countDocuments(filter),
     ]);
     return { events, page: safePage, limit: safeLimit, total };

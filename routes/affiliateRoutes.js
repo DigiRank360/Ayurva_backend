@@ -29,6 +29,8 @@ router.get('/notifications', protect, customerOrPartner, controller.listNotifica
 router.patch('/notifications/:notificationId/read', protect, customerOrPartner, controller.markNotificationRead);
 router.post('/videos/:token/start', optionalProtect, controller.startVideo);
 router.post('/videos/progress', optionalProtect, controller.recordVideoProgress);
+router.get('/videos/:token', controller.getReferralVideo);
+router.get('/video-campaigns', protect, partner, controller.listVideoCampaigns);
 
 router.get('/kyc/status', protect, partner, controller.kycStatus);
 router.post('/kyc', protect, partner, uploadLimiter, uploadKycDocuments, controller.submitKyc);
@@ -48,6 +50,7 @@ router.get('/support/sessions/:sessionId/notes', protect, requireAffiliateRoles(
 router.get('/admin/commissions', protect, requireAffiliateRoles('finance_operator', 'affiliate_manager', 'super_admin'), controller.listCommissionQueue);
 router.post('/admin/commissions/:commissionId/review', protect, requireAffiliateRoles('finance_operator', 'affiliate_manager', 'super_admin'), controller.reviewCommission);
 router.post('/admin/video-rewards/:eventId/review', protect, affiliateManager, controller.reviewVideoReward);
+router.get('/admin/video-rewards', protect, affiliateManager, controller.listVideoRewardQueue);
 router.get('/admin/payouts', protect, finance, controller.listPayoutQueue);
 router.post('/admin/payouts/:payoutId/review', protect, finance, controller.reviewPayout);
 router.post('/admin/payouts/:payoutId/process', protect, finance, controller.processPayout);

@@ -98,6 +98,7 @@ const contactRoutes = require("./routes/contactRoutes");
 const newsletterRoutes = require("./routes/newsletterRoutes");
 const mlmRoutes = require("./routes/mlmRoutes");
 const affiliateRoutes = require("./routes/affiliateRoutes");
+const affiliateVideoAdminRoutes = require("./routes/affiliateVideoAdminRoutes");
 const { notFound, errorHandler } = require("./middleware/errorMiddleware");
 
 // ...
@@ -111,6 +112,7 @@ app.use("/api/cart", cartRoutes);
 app.use("/api/wishlist", wishlistRoutes);
 app.use("/api/banners", bannerRoutes);
 app.use("/api/offers", offerRoutes);
+app.use("/api/admin", affiliateVideoAdminRoutes);
 app.use("/api/admin", adminRoutes);
 app.use("/api/admin/stock", stockRoutes);
 app.use("/api/upload", uploadRoutes);

@@ -16,6 +16,7 @@ const settlementService = require('../services/affiliateSettlementService');
 const supportService = require('../services/affiliateSupportService');
 const configService = require('../services/affiliateConfigService');
 const affiliateOrderService = require('../services/affiliateOrderService');
+const affiliateVideoService = require('../services/affiliateVideoService');
 const catalogService = require('../services/affiliateCatalogService');
 const notificationService = require('../services/affiliateUserNotificationService');
 const User = require('../models/User');
@@ -102,6 +103,14 @@ const recordVideoProgress = asyncHandler(async (req, res) => {
         req.body.sessionToken,
         req.body.milestone,
     ));
+});
+
+const getReferralVideo = asyncHandler(async (req, res) => {
+    res.json(await affiliateVideoService.getReferralVideo(req.params.token));
+});
+
+const listVideoCampaigns = asyncHandler(async (req, res) => {
+    res.json(await affiliateVideoService.listActiveCampaignsForAffiliate(req.user._id));
 });
 
 const submitKyc = asyncHandler(async (req, res) => {
@@ -244,6 +253,32 @@ const reviewVideoReward = asyncHandler(async (req, res) => {
         actor: req.user._id,
         req,
     }));
+});
+
+const listVideoRewardQueue = asyncHandler(async (req, res) => {
+    const page = Math.max(1, Math.min(Number.parseInt(req.query.page, 10) || 1, 100000));
+    const limit = Math.max(1, Math.min(Number.parseInt(req.query.limit, 10) || 25, 100));
+    const AffiliateReferralEvent = require('../models/AffiliateReferralEvent');
+    const filter = { eventType: 'REWARD_QUALIFIED', videoCampaign: { $ne: null }, status: 'PENDING_REVIEW' };
+    const [items, total] = await Promise.all([
+        AffiliateReferralEvent.find(filter)
+            .populate('affiliate', 'affiliateId')
+            .populate('videoCampaign', 'name rewardAmount')
+            .sort({ eventAt: 1 })
+            .skip((page - 1) * limit)
+            .limit(limit)
+            .lean(),
+        AffiliateReferralEvent.countDocuments(filter),
+    ]);
+    res.json({
+        items: items.map((item) => ({
+            ...item,
+            rewardAmount: item.rewardAmount?.toString() || null,
+        })),
+        total,
+        page,
+        limit,
+    });
 });
 
 const listCommissionQueue = asyncHandler(async (req, res) => {
@@ -556,6 +591,7 @@ const reviewRewardAndCommissionLists = {
     listCampaigns,
     listKycApplications,
     listCommissionQueue,
+    listVideoRewardQueue,
     listCommissionRules,
     listRiskReviewProfiles,
     listPayoutMethodQueue,
@@ -647,6 +683,8 @@ module.exports = {
     referralPolicy,
     processPayout,
     recordVideoProgress,
+    getReferralVideo,
+    listVideoCampaigns,
     requestPayout,
     reviewCommission,
     reviewAffiliateRisk,

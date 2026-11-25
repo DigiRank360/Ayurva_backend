@@ -6,6 +6,7 @@ const affiliateReferralEventSchema = new mongoose.Schema({
     campaign: { type: mongoose.Schema.Types.ObjectId, ref: 'AffiliateCampaign', default: null },
     visitorKey: { type: String, required: true, select: false },
     visitorUser: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null },
+    videoCampaign: { type: mongoose.Schema.Types.ObjectId, ref: 'AffiliateVideoCampaign', default: null },
     eventType: { type: String, enum: ['CLICK', 'VIDEO_START', 'VIDEO_25', 'VIDEO_50', 'VIDEO_75', 'VIDEO_COMPLETE', 'REWARD_QUALIFIED'], required: true },
     eventAt: { type: Date, required: true, default: Date.now, immutable: true },
     watchSeconds: { type: Number, min: 0, default: 0 },

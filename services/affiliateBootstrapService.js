@@ -2,6 +2,8 @@ const models = [
     require('../models/AffiliateAttribution'),
     require('../models/AffiliateAuditLog'),
     require('../models/AffiliateCampaign'),
+    require('../models/AffiliateVideo'),
+    require('../models/AffiliateVideoCampaign'),
     require('../models/AffiliateCommission'),
     require('../models/AffiliateCommissionAdjustment'),
     require('../models/AffiliateCommissionRule'),
