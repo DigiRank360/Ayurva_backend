@@ -7,8 +7,10 @@ const AffiliateCommissionRule = require('../models/AffiliateCommissionRule');
 const AffiliateCommission = require('../models/AffiliateCommission');
 const AffiliateAttribution = require('../models/AffiliateAttribution');
 const AffiliateConsent = require('../models/AffiliateConsent');
+const AffiliateReferralLink = require('../models/AffiliateReferralLink');
 const Order = require('../models/Order');
-const User = require('../models/User');
+const AffiliateUser = require('../models/AffiliateUser');
+const crypto = require('crypto');
 const { writeAudit } = require('./affiliateAuditService');
 const { enqueueNotification } = require('./affiliateNotificationService');
 const { assertAffiliateFeatureEnabled, getActiveConfig } = require('./affiliateConfigService');
@@ -32,9 +34,9 @@ function getWindowStart(now, convention) {
 }
 
 async function hasCurrentConsent(user, purpose, version, session) {
-    let query = AffiliateConsent.findOne({ user, purpose, version, granted: true }).sort({ occurredAt: -1 });
+    let query = AffiliateConsent.findOne({ user, purpose, version }).sort({ occurredAt: -1, _id: -1 });
     if (session) query = query.session(session);
-    return Boolean(await query);
+    return Boolean((await query)?.granted);
 }
 
 async function activateAffiliateFromOrder(order, session, actor = null, req = null) {
@@ -43,7 +45,7 @@ async function activateAffiliateFromOrder(order, session, actor = null, req = nu
     if (!profile) return null;
     const config = await assertAffiliateFeatureEnabled(session);
     const packageRecord = await AffiliatePackage.findById(order.affiliatePackage).session(session);
-    const user = await User.findById(order.user).session(session);
+    const user = await AffiliateUser.findById(order.user).session(session);
     if (!packageRecord || !user) throw settlementError('Paid affiliate package is missing its customer or package record.', 500);
 
     if (profile.activatedAt) return profile;
@@ -56,25 +58,19 @@ async function activateAffiliateFromOrder(order, session, actor = null, req = nu
         return profile;
     }
     profile.phoneVerifiedAt = user.phoneVerifiedAt;
-    const requiredProfileFields = ['legalName', 'dateOfBirth', 'address', 'city', 'state', 'postalCode'];
-    const hasCompleteProfile = requiredProfileFields.every((field) => Boolean(profile.profile?.[field]));
     const consentsAccepted = await hasCurrentConsent(user._id, 'AFFILIATE_AGREEMENT', config.affiliateAgreementVersion, session)
         && await hasCurrentConsent(user._id, 'TERMS', config.termsVersion, session)
         && await hasCurrentConsent(user._id, 'PRIVACY', config.privacyVersion, session);
-    const eligible = hasCompleteProfile
-        && Boolean(profile.agreementAcceptedAt)
-        && consentsAccepted
+    const eligible = consentsAccepted
         && profile.riskStatus === 'CLEAR'
         && ['PENDING_PAYMENT', 'PENDING_VERIFICATION', 'ACTIVE', 'REWARD_WINDOW_EXPIRED'].includes(profile.status);
     if (!eligible) {
         profile.status = profile.status === 'PENDING_PAYMENT' ? 'PENDING_VERIFICATION' : profile.status;
-        profile.statusReason = !hasCompleteProfile
-            ? 'Complete the required profile before activation.'
-            : !consentsAccepted
-                ? 'Current affiliate agreement and privacy consents are required.'
-                : profile.riskStatus !== 'CLEAR'
-                    ? 'Affiliate risk review is pending.'
-                    : profile.statusReason;
+        profile.statusReason = !consentsAccepted
+            ? 'Current affiliate agreement and privacy consents are required.'
+            : profile.riskStatus !== 'CLEAR'
+                ? 'Affiliate risk review is pending.'
+                : profile.statusReason;
         await profile.save({ session });
         return profile;
     }
@@ -106,6 +102,28 @@ async function activateAffiliateFromOrder(order, session, actor = null, req = nu
         profile.statusReason = null;
         if (!user.roles.includes('affiliate_partner')) user.roles.push('affiliate_partner');
         await user.save({ session });
+        const existingReferralLink = await AffiliateReferralLink.findOne({
+            affiliate: profile._id,
+            kind: 'GENERAL',
+            active: true,
+        }).session(session);
+        if (!existingReferralLink) {
+            const [referralLink] = await AffiliateReferralLink.create([{
+                affiliate: profile._id,
+                token: crypto.randomBytes(24).toString('base64url'),
+                kind: 'GENERAL',
+                createdBy: user._id,
+            }], { session });
+            await writeAudit({
+                actor: user._id,
+                action: 'AFFILIATE_REFERRAL_LINK_CREATED',
+                resourceType: 'AffiliateReferralLink',
+                resourceId: referralLink._id,
+                after: { kind: 'GENERAL' },
+                req,
+                session,
+            });
+        }
         await AffiliateSupportEntitlement.create([{
             affiliate: profile._id,
             customer: user._id,
@@ -163,8 +181,8 @@ async function reviewAffiliateRisk({ profileId, decision, reason, actor, req }) 
         } else {
             if (profile.activatedAt && ['SUSPENDED', 'UNDER_REVIEW'].includes(profile.status)) {
                 profile.status = 'ACTIVE';
-            } else if (!profile.activatedAt && ['SUSPENDED', 'UNDER_REVIEW'].includes(profile.status)) {
-                profile.status = 'PENDING_VERIFICATION';
+            } else if (!profile.activatedAt) {
+                profile.status = 'PENDING_PAYMENT';
             }
             profile.statusReason = null;
         }

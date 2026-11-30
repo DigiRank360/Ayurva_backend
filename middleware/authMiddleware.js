@@ -15,6 +15,9 @@ const protect = async (req, res, next) => {
     if (token) {
         try {
             const decoded = jwt.verify(token, process.env.JWT_SECRET);
+            if (decoded.aud === 'affiliate') {
+                return res.status(401).json({ message: 'Affiliate credentials cannot access this resource.' });
+            }
 
             req.user = await User.findById(decoded.id).select('-password');
             req.auth = decoded;

@@ -2,8 +2,8 @@ const mongoose = require('mongoose');
 
 const affiliateProfileSchema = new mongoose.Schema({
     user: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true, unique: true, immutable: true },
-    affiliateId: { type: String, required: true, unique: true, sparse: true, immutable: true },
-    referralCode: { type: String, required: true, unique: true, sparse: true, immutable: true },
+    affiliateId: { type: String, required: true, unique: true, immutable: true },
+    referralCode: { type: String, required: true, unique: true, immutable: true },
     status: {
         type: String,
         enum: ['PENDING_PAYMENT', 'PENDING_VERIFICATION', 'ACTIVE', 'REWARD_WINDOW_EXPIRED', 'UNDER_REVIEW', 'SUSPENDED', 'TERMINATED'],

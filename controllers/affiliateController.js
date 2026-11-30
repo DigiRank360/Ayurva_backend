@@ -8,6 +8,7 @@ const AffiliateCampaign = require('../models/AffiliateCampaign');
 const AffiliatePayoutMethod = require('../models/AffiliatePayoutMethod');
 const AffiliatePayoutRequest = require('../models/AffiliatePayoutRequest');
 const AffiliateProfile = require('../models/AffiliateProfile');
+const AffiliateUser = require('../models/AffiliateUser');
 const affiliateService = require('../services/affiliateService');
 const referralService = require('../services/affiliateReferralService');
 const payoutService = require('../services/affiliatePayoutService');
@@ -47,6 +48,16 @@ const updateProfile = asyncHandler(async (req, res) => {
 });
 
 const getPackages = asyncHandler(async (req, res) => {
+    const profile = await AffiliateProfile.findOne({ user: req.user._id }).select('status riskStatus');
+    if (!profile || profile.riskStatus !== 'CLEAR') {
+        res.status(403);
+        throw new Error('Affiliate packages are available after admin approval.');
+    }
+    if (profile.status !== 'PENDING_PAYMENT') return res.json([]);
+    res.json(await affiliateService.listActivePackages());
+});
+
+const getPublicPackages = asyncHandler(async (req, res) => {
     res.json(await affiliateService.listActivePackages());
 });
 
@@ -475,18 +486,28 @@ const activatePackage = asyncHandler(async (req, res) => {
     res.json(await catalogService.activatePackage(req.params.packageId, req.user._id, req));
 });
 
+const deactivatePackage = asyncHandler(async (req, res) => {
+    res.json(await catalogService.deactivatePackage(req.params.packageId, req.body.reason, req.user._id, req));
+});
+
 const listAdminPackages = asyncHandler(async (req, res) => {
     res.json(await AffiliatePackage.find().sort({ code: 1, version: -1 }).lean());
 });
 
 const listRiskReviewProfiles = asyncHandler(async (req, res) => {
     const profiles = await AffiliateProfile.find({ riskStatus: { $in: ['PENDING', 'REVIEW', 'BLOCKED'] } })
-        .select('affiliateId referralCode user status packageTier riskStatus statusReason activatedAt createdAt')
-        .populate('user', 'name email')
-        .sort({ createdAt: 1 })
+        .select('affiliateId referralCode user status packageTier riskStatus statusReason activatedAt createdAt phoneVerifiedAt profile.legalName profile.dateOfBirth')
+        .populate({ path: 'user', model: AffiliateUser, select: 'name email phone dateOfBirth' })
+        .sort({ createdAt: -1 })
         .limit(100)
         .lean();
-    res.json(profiles);
+    res.json(profiles.map((profile) => ({
+        ...profile,
+        profile: {
+            ...profile.profile,
+            dateOfBirth: profile.profile?.dateOfBirth || profile.user?.dateOfBirth || null,
+        },
+    })));
 });
 
 const reviewAffiliateRisk = asyncHandler(async (req, res) => {
@@ -585,6 +606,7 @@ const reviewRewardAndCommissionLists = {
     createConfigDraft,
     createPackageDraft,
     createPackageOrder,
+    deactivatePackage,
     getAdminConfig,
     getKycApplication,
     listAdminPackages,
@@ -667,6 +689,7 @@ module.exports = {
     downloadKycDocument,
     enroll,
     getPackages,
+    getPublicPackages,
     getProfile,
     getAdminConfig,
     getKycApplication,

@@ -12,7 +12,7 @@ const AffiliateSupportEntitlement = require('../models/AffiliateSupportEntitleme
 const AffiliateSupportSession = require('../models/AffiliateSupportSession');
 const AffiliateConsent = require('../models/AffiliateConsent');
 const Order = require('../models/Order');
-const User = require('../models/User');
+const AffiliateUser = require('../models/AffiliateUser');
 const { writeAudit } = require('./affiliateAuditService');
 const { assertAffiliateFeatureEnabled, getActiveConfig } = require('./affiliateConfigService');
 const { runInTransaction, getWalletSummary } = require('./affiliateLedgerService');
@@ -29,7 +29,7 @@ function publicCode(prefix, bytes = 8) {
 
 async function enrollAffiliate(userId, input, req) {
     const config = await assertAffiliateFeatureEnabled();
-    const user = await User.findById(userId);
+    const user = await AffiliateUser.findById(userId);
     if (!user) throw affiliateError('Customer account not found.', 404);
     if (!user.phoneVerifiedAt) throw affiliateError('Verify your mobile number before affiliate enrollment.', 403);
     if (user.accountStatus && user.accountStatus !== 'ACTIVE') throw affiliateError('This account is not active.', 403);
@@ -292,6 +292,9 @@ async function recordConsent(userId, { purpose, version, granted }, req) {
     const config = await getActiveConfig();
     const affiliate = await AffiliateProfile.findOne({ user: userId }).select('_id');
     const allowed = {
+        AFFILIATE_AGREEMENT: config?.affiliateAgreementVersion,
+        TERMS: config?.termsVersion,
+        PRIVACY: config?.privacyVersion,
         REFERRAL_TRACKING: config?.referralConsentVersion,
         DOCTOR_SUPPORT: config?.supportConsentVersion,
         MARKETING: config?.privacyVersion,
@@ -322,7 +325,7 @@ async function recordConsent(userId, { purpose, version, granted }, req) {
 async function getProfileStatus(userId) {
     const [profile, user] = await Promise.all([
         AffiliateProfile.findOne({ user: userId }).populate('activePackage', 'code name version'),
-        User.findById(userId).select('name email phone phoneVerifiedAt accountStatus'),
+        AffiliateUser.findById(userId).select('name email phone phoneVerifiedAt accountStatus'),
     ]);
     return {
         profile,

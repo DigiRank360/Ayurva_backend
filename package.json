@@ -6,6 +6,8 @@
   "scripts": {
     "start": "node server.js",
     "dev": "nodemon server.js",
+    "start:affiliate": "node affiliateServer.js",
+    "dev:affiliate": "nodemon affiliateServer.js",
     "data:import": "node seeder.js",
     "data:destroy": "node seeder.js -d",
     "test:mlm": "node --test test/*.test.js"

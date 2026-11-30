@@ -29,6 +29,7 @@ const models = [
     require('../models/AffiliateWalletAccount'),
     require('../models/AffiliateWalletEntry'),
     require('../models/AffiliateWebhookEvent'),
+    require('../models/AffiliateUser'),
     require('../models/OfferRedemption'),
     require('../models/Order'),
     require('../models/Payment'),

@@ -138,6 +138,29 @@ async function activatePackage(packageId, actor, req) {
     });
 }
 
+async function deactivatePackage(packageId, deactivationReason, actor, req) {
+    return runInTransaction(async (session) => {
+        const packageRecord = await AffiliatePackage.findById(packageId).session(session);
+        if (!packageRecord) throw catalogError('Package was not found.', 404);
+        if (!packageRecord.active) throw catalogError('Only active packages can be deactivated.', 409);
+        const reason = requireReason(deactivationReason);
+        packageRecord.active = false;
+        packageRecord.effectiveTo = new Date();
+        await packageRecord.save({ session });
+        await writeAudit({
+            actor,
+            action: 'AFFILIATE_PACKAGE_DEACTIVATED',
+            resourceType: 'AffiliatePackage',
+            resourceId: packageRecord._id,
+            after: { code: packageRecord.code, version: packageRecord.version, active: false, effectiveTo: packageRecord.effectiveTo },
+            reason,
+            req,
+            session,
+        });
+        return packageRecord;
+    });
+}
+
 async function createCommissionRule(input, actor, req) {
     const reason = requireReason(input.changeReason);
     const code = String(input.packageCode || '').toUpperCase();
@@ -326,5 +349,6 @@ module.exports = {
     createCampaign,
     createCommissionRule,
     createPackageDraft,
+    deactivatePackage,
     updateCampaignDraft,
 };

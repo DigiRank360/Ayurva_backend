@@ -3,7 +3,7 @@ const AffiliateProfile = require('../models/AffiliateProfile');
 const AffiliatePackage = require('../models/AffiliatePackage');
 const Order = require('../models/Order');
 const Product = require('../models/Product');
-const User = require('../models/User');
+const AffiliateUser = require('../models/AffiliateUser');
 const { writeAudit } = require('./affiliateAuditService');
 const { assertAffiliateFeatureEnabled } = require('./affiliateConfigService');
 const { resolveOrderAttribution } = require('./affiliateReferralService');
@@ -44,12 +44,14 @@ async function createAffiliatePackageOrder(userId, packageId, shippingAddressInp
         return existing;
     }
     const [user, affiliatePackage, affiliate] = await Promise.all([
-        User.findById(userId),
+        AffiliateUser.findById(userId),
         AffiliatePackage.findOne({ _id: packageId, active: true, effectiveFrom: { $lte: new Date() }, $or: [{ effectiveTo: null }, { effectiveTo: { $gt: new Date() } }] }),
         AffiliateProfile.findOne({ user: userId }),
     ]);
     if (!user || (user.accountStatus && user.accountStatus !== 'ACTIVE')) throw orderError('Customer account is not active.', 403);
-    if (!affiliate) throw orderError('Complete affiliate enrollment before purchasing an affiliate package.', 409);
+    if (!affiliate || affiliate.riskStatus !== 'CLEAR' || affiliate.status !== 'PENDING_PAYMENT') {
+        throw orderError('Admin approval is required before purchasing an affiliate package.', 403);
+    }
     if (!affiliatePackage) throw orderError('This affiliate package is not available.', 404);
     if (!affiliatePackage.items.length) throw orderError('This package is not configured with products yet.', 503);
     const packageAmountMinor = toMinorUnits(affiliatePackage.offerPrice);

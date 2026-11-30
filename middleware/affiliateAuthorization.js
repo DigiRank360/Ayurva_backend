@@ -25,24 +25,7 @@ function requireAffiliateRoles(...allowedRoles) {
 }
 
 function optionalProtect(req, res, next) {
-    const { getRequestToken } = require('./authMiddleware');
-    const jwt = require('jsonwebtoken');
-    const User = require('../models/User');
-    const token = getRequestToken(req);
-    if (!token) return next();
-    try {
-        const decoded = jwt.verify(token, process.env.JWT_SECRET);
-        return User.findById(decoded.id).select('-password').then((user) => {
-            if (!user || (user.accountStatus && user.accountStatus !== 'ACTIVE')) {
-                return res.status(401).json({ message: 'Not authorized.' });
-            }
-            req.user = user;
-            req.auth = decoded;
-            return next();
-        }).catch(next);
-    } catch (error) {
-        return res.status(401).json({ message: 'Not authorized, token failed.' });
-    }
+    return require('./affiliateAuthMiddleware').optionalAffiliateProtect(req, res, next);
 }
 
 module.exports = { ROLE_NAMES, optionalProtect, requireAffiliateRoles };
