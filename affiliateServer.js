@@ -27,6 +27,7 @@ const allowedOrigins = new Set([
   "https://ayuvapro.com",
   "https://www.ayuvapro.com",
   "https://admin.ayuvapro.com",
+  "https://affiliated.ayuvapro.com",
   ...(process.env.AFFILIATE_CORS_ALLOWED_ORIGINS || "")
     .split(",")
     .map((origin) => origin.trim())
