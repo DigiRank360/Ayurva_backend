@@ -40,18 +40,21 @@ const optionalAffiliateProtect = async (req, res, next) => {
     try {
         const decoded = jwt.verify(token, process.env.JWT_SECRET);
         if (decoded.aud !== 'affiliate') {
-            return res.status(401).json({ message: 'Not authorized for the Affiliate portal.' });
+            // For optional auth, skip on invalid audience instead of rejecting
+            return next();
         }
         const user = await AffiliateUser.findById(decoded.id).select('-__v');
         if (!user || user.accountStatus !== 'ACTIVE') {
-            return res.status(401).json({ message: 'Not authorized.' });
+            // For optional auth, skip on inactive user instead of rejecting
+            return next();
         }
         req.user = user;
         req.auth = decoded;
         return next();
     } catch (error) {
         if (error.name === 'JsonWebTokenError' || error.name === 'TokenExpiredError') {
-            return res.status(401).json({ message: 'Not authorized, Affiliate token failed.' });
+            // For optional auth, skip on token errors instead of rejecting
+            return next();
         }
         return next(error);
     }

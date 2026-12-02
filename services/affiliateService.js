@@ -27,6 +27,52 @@ function publicCode(prefix, bytes = 8) {
     return `${prefix}-${crypto.randomBytes(bytes).toString('hex').toUpperCase()}`;
 }
 
+function convertDecimal128(obj) {
+    if (!obj) return obj;
+    if (typeof obj !== 'object') return obj;
+    
+    if (obj.$numberDecimal !== undefined) {
+        return parseFloat(obj.$numberDecimal);
+    }
+    
+    if (Array.isArray(obj)) {
+        return obj.map(convertDecimal128);
+    }
+    
+    const converted = {};
+    for (const [key, value] of Object.entries(obj)) {
+        converted[key] = convertDecimal128(value);
+    }
+    return converted;
+}
+
+function serializePackage(pkg) {
+    return {
+        _id: pkg._id,
+        code: pkg.code,
+        name: pkg.name,
+        version: pkg.version,
+        active: pkg.active,
+        effectiveFrom: pkg.effectiveFrom,
+        effectiveTo: pkg.effectiveTo,
+        durationMonths: pkg.durationMonths,
+        mrp: pkg.mrp ? parseFloat(pkg.mrp.toString()) : 0,
+        offerPrice: pkg.offerPrice ? parseFloat(pkg.offerPrice.toString()) : 0,
+        videoReward: pkg.videoReward ? parseFloat(pkg.videoReward.toString()) : 0,
+        dailyReferralCap: pkg.dailyReferralCap,
+        rewardWindowDays: pkg.rewardWindowDays,
+        doctorSessionsPerMonth: pkg.doctorSessionsPerMonth,
+        items: (pkg.items || []).map(item => ({
+            product: item.product,
+            quantity: item.quantity,
+            nameSnapshot: item.nameSnapshot,
+            unitPriceSnapshot: item.unitPriceSnapshot ? parseFloat(item.unitPriceSnapshot.toString()) : 0,
+        })),
+        createdAt: pkg.createdAt,
+        updatedAt: pkg.updatedAt,
+    };
+}
+
 async function enrollAffiliate(userId, input, req) {
     const config = await assertAffiliateFeatureEnabled();
     const user = await AffiliateUser.findById(userId);
@@ -113,11 +159,13 @@ async function updateAffiliateProfile(userId, input, req) {
 
 async function listActivePackages() {
     const now = new Date();
-    return AffiliatePackage.find({
+    const packages = await AffiliatePackage.find({
         active: true,
         effectiveFrom: { $lte: now },
         $or: [{ effectiveTo: null }, { effectiveTo: { $gt: now } }],
     }).sort({ code: 1, version: -1 }).lean();
+    
+    return packages.map(pkg => serializePackage(pkg));
 }
 
 async function createReferralLink(userId, { kind, packageId, campaignId, videoCampaignId }, req) {

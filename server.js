@@ -26,9 +26,12 @@ app.set("trust proxy", 1);
 const allowedOrigins = new Set([
   "http://localhost:3001",
   "http://localhost:3002",
-  "http://localhost:3003",
+  "http://localhost:5002",
   "http://localhost:5173",
   "http://localhost:5174",
+  "http://127.0.0.1:3001",
+  "http://127.0.0.1:3002",
+  "http://127.0.0.1:5002",
   "http://127.0.0.1:5173",
   "http://127.0.0.1:5174",
   "https://ayuvapro.com",
@@ -56,6 +59,8 @@ app.use(
       return callback(null, true);
     },
     credentials: true,
+    methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
+    allowedHeaders: ['Content-Type', 'Authorization', 'Idempotency-Key'],
   }),
 );
 
@@ -132,21 +137,43 @@ app.use(errorHandler);
 const PORT = process.env.PORT || 3000;
 
 async function startServer() {
-  await connectDB();
-  await initializeMlmIndexes();
-  await initializeAffiliateIndexes();
-  startOrderReservationJob();
-  startAffiliateSettlementJob();
-  const payoutCronEnabled =
-    process.env.MLM_PAYOUT_CRON_ENABLED === "true" ||
-    (process.env.MLM_PAYOUT_CRON_ENABLED !== "false" &&
-      process.env.NODE_ENV === "production");
-  if (payoutCronEnabled) startMlmPayoutJob();
-  app.listen(PORT, () =>
-    console.log(
-      `Server running in ${process.env.NODE_ENV} mode on port ${PORT}`,
-    ),
-  );
+  try {
+    console.log('Starting Main API Server...');
+    
+    console.log('Connecting to MongoDB...');
+    await connectDB();
+    console.log('MongoDB connected!');
+
+    // Start listening first
+    app.listen(PORT, '0.0.0.0', () =>
+      console.log(
+        `Server running in ${process.env.NODE_ENV} mode on port ${PORT}`,
+      ),
+    );
+
+    // Initialize indexes in the background
+    console.log('Initializing MLM indexes...');
+    await initializeMlmIndexes();
+    console.log('MLM indexes initialized!');
+    
+    console.log('Initializing Affiliate indexes...');
+    await initializeAffiliateIndexes();
+    console.log('Affiliate indexes initialized!');
+    
+    console.log('Starting background jobs...');
+    startOrderReservationJob();
+    startAffiliateSettlementJob();
+    
+    const payoutCronEnabled =
+      process.env.MLM_PAYOUT_CRON_ENABLED === "true" ||
+      (process.env.MLM_PAYOUT_CRON_ENABLED !== "false" &&
+        process.env.NODE_ENV === "production");
+    if (payoutCronEnabled) startMlmPayoutJob();
+    console.log('All services initialized!');
+  } catch (error) {
+    console.error('Server startup error:', error.message);
+    process.exitCode = 1;
+  }
 }
 
 startServer();

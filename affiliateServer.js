@@ -20,6 +20,10 @@ const app = express();
 const allowedOrigins = new Set([
   "http://localhost:3001",
   "http://127.0.0.1:3001",
+  "http://localhost:3002",
+  "http://127.0.0.1:3002",
+  "http://localhost:5002",
+  "http://127.0.0.1:5002",
   "http://localhost:5173",
   "http://127.0.0.1:5173",
   "http://localhost:5174",
@@ -42,6 +46,8 @@ app.use(
       return callback(new Error("The CORS policy does not allow this origin."), false);
     },
     credentials: true,
+    methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
+    allowedHeaders: ['Content-Type', 'Authorization', 'Idempotency-Key'],
   }),
 );
 app.use(
@@ -57,6 +63,21 @@ app.use("/api/", apiLimiter);
 app.get("/", (req, res) => {
   res.send("Affiliate API is running.");
 });
+
+// Debug endpoint
+const { protect } = require("./middleware/authMiddleware");
+app.get("/api/debug/me", protect, (req, res) => {
+  res.json({
+    user: {
+      id: req.user._id,
+      name: req.user.name,
+      email: req.user.email,
+      phone: req.user.phone,
+    },
+    message: "This is your authenticated user info"
+  });
+});
+
 app.use("/api/webhooks", webhookRoutes);
 app.use("/api/admin", affiliateVideoAdminRoutes);
 app.use("/api/affiliate", affiliateRoutes);
@@ -64,15 +85,33 @@ app.use(notFound);
 app.use(errorHandler);
 
 async function startAffiliateServer() {
-  await connectDB();
-  await initializeAffiliateIndexes();
-  startOrderReservationJob();
-  startAffiliateSettlementJob();
+  try {
+    console.log('Starting Affiliate API...');
+    
+    console.log('Connecting to MongoDB...');
+    await connectDB();
+    console.log('MongoDB connected!');
 
-  const port = Number(process.env.AFFILIATE_PORT || 5001);
-  app.listen(port, () => {
-    console.log(`Affiliate API running in ${process.env.NODE_ENV} mode on port ${port}`);
-  });
+    const port = Number(process.env.AFFILIATE_PORT || 5001);
+    
+    // Start listening first
+    app.listen(port, '0.0.0.0', () => {
+      console.log(`Affiliate API running in ${process.env.NODE_ENV} mode on port ${port}`);
+    });
+
+    // Initialize indexes and jobs in the background (non-blocking)
+    console.log('Initializing affiliate indexes...');
+    await initializeAffiliateIndexes();
+    console.log('Affiliate indexes initialized!');
+    
+    console.log('Starting background jobs...');
+    startOrderReservationJob();
+    startAffiliateSettlementJob();
+    console.log('Background jobs started!');
+  } catch (error) {
+    console.error('Affiliate server startup error:', error.message);
+    throw error;
+  }
 }
 
 if (require.main === module) {
