@@ -94,17 +94,22 @@ async function trackReferralVisit(req, res, token) {
         return { tracked: false, message: 'Referral tracking requires current consent.' };
     }
     if (req.user && String(req.user._id) === String(affiliate.user)) {
-        await AffiliateReferralEvent.create({
-            referral: referral._id,
-            affiliate: affiliate._id,
-            campaign: referral.campaign,
-            videoCampaign: referral.videoCampaign,
-            visitorKey: hashVisitorId(String(req.user._id)),
-            visitorUser: req.user._id,
-            eventType: 'CLICK',
-            status: config.selfReferralPolicy === 'HOLD_RISK' ? 'PENDING_REVIEW' : 'SELF_REFERRAL',
-            reasonCode: 'OWN_ACCOUNT',
-        });
+        try {
+            await AffiliateReferralEvent.create({
+                referral: referral._id,
+                affiliate: affiliate._id,
+                campaign: referral.campaign,
+                videoCampaign: referral.videoCampaign,
+                visitorKey: hashVisitorId(String(req.user._id)),
+                visitorUser: req.user._id,
+                eventType: 'CLICK',
+                status: config.selfReferralPolicy === 'HOLD_RISK' ? 'PENDING_REVIEW' : 'SELF_REFERRAL',
+                reasonCode: 'OWN_ACCOUNT',
+            });
+        } catch (error) {
+            // Ignore duplicate key errors - visitor already tracked
+            if (error.code !== 11000) throw error;
+        }
         return { tracked: false, message: 'Self-referrals are not eligible.' };
     }
 
@@ -117,27 +122,43 @@ async function trackReferralVisit(req, res, token) {
     res.cookie(CONSENT_COOKIE, consentToken, cookieOptions(config.visitorUniquenessDays * 86400000));
     const visitorKey = hashVisitorId(req.user ? `user:${req.user._id}` : visitorId);
     const now = new Date();
-    const event = await AffiliateReferralEvent.create({
-        referral: referral._id,
-        affiliate: affiliate._id,
-        campaign: referral.campaign,
-        videoCampaign: referral.videoCampaign,
-        visitorKey,
-        visitorUser: req.user?._id || null,
-        eventType: 'CLICK',
-        eventAt: now,
-        status: 'RECORDED',
-    });
+    
+    let event;
+    try {
+        event = await AffiliateReferralEvent.create({
+            referral: referral._id,
+            affiliate: affiliate._id,
+            campaign: referral.campaign,
+            videoCampaign: referral.videoCampaign,
+            visitorKey,
+            visitorUser: req.user?._id || null,
+            eventType: 'CLICK',
+            eventAt: now,
+            status: 'RECORDED',
+        });
+    } catch (error) {
+        // If duplicate key error (visitor already tracked), just return success
+        if (error.code === 11000) {
+            return { tracked: true, eventId: null, message: 'Referral already tracked for this visitor.' };
+        }
+        throw error;
+    }
+    
     setAttributionCookie(res, referral, affiliate, config);
     if (req.user) {
-        await AffiliateConsent.create({
-            user: req.user._id,
-            affiliate: null,
-            purpose: 'REFERRAL_TRACKING',
-            version: config.referralConsentVersion,
-            granted: true,
-            source: 'WEB',
-        });
+        try {
+            await AffiliateConsent.create({
+                user: req.user._id,
+                affiliate: null,
+                purpose: 'REFERRAL_TRACKING',
+                version: config.referralConsentVersion,
+                granted: true,
+                source: 'WEB',
+            });
+        } catch (error) {
+            // Ignore duplicate key errors - consent already recorded
+            if (error.code !== 11000) throw error;
+        }
         await captureCustomerAttribution({
             customer: req.user._id,
             affiliate,
