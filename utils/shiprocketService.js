@@ -57,7 +57,7 @@ const createShipment = async (orderData) => {
             // Order items
             order_items: orderData.items.map(item => ({
                 name: item.name,
-                sku: item.product.toString().substring(0, 20),
+                sku: item.sku || item.product.toString().substring(0, 20),
                 units: item.qty,
                 selling_price: item.price,
                 discount: 0,

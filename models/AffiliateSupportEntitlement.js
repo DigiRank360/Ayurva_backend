@@ -13,7 +13,5 @@ const affiliateSupportEntitlementSchema = new mongoose.Schema({
     ruleSnapshot: { type: mongoose.Schema.Types.Mixed, required: true, immutable: true },
 }, { timestamps: true, strict: 'throw' });
 
-affiliateSupportEntitlementSchema.index({ order: 1 }, { unique: true });
-affiliateSupportEntitlementSchema.index({ customer: 1, status: 1, endsAt: 1 });
 
 module.exports = mongoose.model('AffiliateSupportEntitlement', affiliateSupportEntitlementSchema);

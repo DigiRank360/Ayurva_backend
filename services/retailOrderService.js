@@ -8,6 +8,7 @@ const Order = require('../models/Order');
 const Product = require('../models/Product');
 const { writeAudit } = require('./affiliateAuditService');
 const { runInTransaction } = require('./affiliateLedgerService');
+const { restoreOrderStock } = require('./affiliateOrderService');
 const { fromMinorUnits, percentageOfMinorUnits, toMinorUnits } = require('../utils/affiliateMoney');
 
 const RESERVATION_MINUTES = 30;
@@ -263,13 +264,7 @@ async function cancelOrder({ orderId, userId, isAdmin, reason, req }) {
         order.cancellationReason = String(reason || 'Customer requested').slice(0, 500);
         order.stockReservationExpiresAt = null;
         if (!order.stockReleasedAt) {
-            for (const item of order.orderItems) {
-                await Product.updateOne(
-                    { _id: item.product },
-                    { $inc: { stock: item.qty }, $set: { inStock: true } },
-                    { session },
-                );
-            }
+            await restoreOrderStock(order, session);
             order.stockReleasedAt = new Date();
         }
         await releaseOfferRedemption(order._id, session);
@@ -315,9 +310,7 @@ async function expireOrderReservations() {
                 },
             }, { new: true, session });
             if (!order) return;
-            for (const item of order.orderItems) {
-                await Product.updateOne({ _id: item.product }, { $inc: { stock: item.qty }, $set: { inStock: true } }, { session });
-            }
+            await restoreOrderStock(order, session);
             await releaseOfferRedemption(order._id, session);
         });
     }

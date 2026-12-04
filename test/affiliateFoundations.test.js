@@ -10,10 +10,290 @@ const { fromMinorUnits, percentageOfMinorUnits, toMinorUnits } = require('../uti
 const { verifyTotp } = require('../utils/totp');
 const { encryptSupportNote, decryptSupportNote } = require('../utils/affiliateSupportCrypto');
 const { isValidRazorpaySignature } = require('../services/retailPaymentService');
-const { optionalProtect, requireAffiliateRoles } = require('../middleware/affiliateAuthorization');
-const { protect } = require('../middleware/authMiddleware');
+const { requireAffiliateRoles } = require('../middleware/affiliateAuthorization');
+const { protect, optionalVideoProtect } = require('../middleware/authMiddleware');
 const { protectAffiliate } = require('../middleware/affiliateAuthMiddleware');
 const jwt = require('jsonwebtoken');
+
+test('new package drafts get generated codes while existing codes create new versions', async (t) => {
+    const AffiliatePackage = require('../models/AffiliatePackage');
+    const AffiliateAuditLog = require('../models/AffiliateAuditLog');
+    const { createPackageDraft } = require('../services/affiliateCatalogService');
+    const saved = [];
+    let forceCollision = false;
+    t.mock.method(AffiliatePackage, 'findOne', ({ code }) => ({
+        sort: () => ({ select: async () => forceCollision ? { version: 1 } : saved.filter((item) => item.code === code).at(-1) || null }),
+    }));
+    t.mock.method(AffiliatePackage, 'create', async (values) => {
+        const doc = new AffiliatePackage(values);
+        await doc.validate();
+        saved.push(doc);
+        return doc;
+    });
+    t.mock.method(AffiliateAuditLog, 'create', async (entries) => entries);
+    const input = {
+        name: 'Package', mrp: '100', offerPrice: '100', stock: 5, durationMonths: 1,
+        videoReward: '0', dailyReferralCap: 0, rewardWindowDays: 30,
+        doctorSessionsPerMonth: 0, changeReason: 'Create package',
+        items: [{ name: 'Product', quantity: 1, unitPrice: '100' }],
+    };
+    const actor = new mongoose.Types.ObjectId();
+    const first = await createPackageDraft(input, actor);
+    const second = await createPackageDraft(input, actor);
+    assert.match(first.code, /^PKG-[A-F0-9]{24}$/);
+    assert.equal(first.code, `PKG-${first._id.toString().toUpperCase()}`);
+    assert.notEqual(first.code, second.code);
+    assert.equal(first.version, 1);
+    const nextVersion = await createPackageDraft({ ...input, code: first.code }, actor);
+    assert.equal(nextVersion.code, first.code);
+    assert.equal(nextVersion.version, 2);
+    await assert.rejects(createPackageDraft({ ...input, code: first.code, newPackage: true }, actor), /Generated package code already exists/);
+    await assert.rejects(createPackageDraft({ ...input, code: first.code, newPackage: 'true' }, actor), /flag must be a boolean/);
+    await assert.rejects(createPackageDraft({ ...input, code: '' }, actor), /Package code/);
+    forceCollision = true;
+    await assert.rejects(createPackageDraft(input, actor), /Generated package code already exists/);
+    assert.equal(saved.length, 3);
+});
+
+test('package drafts accept custom tiers and manually allocated product prices', async (t) => {
+    const AffiliatePackage = require('../models/AffiliatePackage');
+    const AffiliateAuditLog = require('../models/AffiliateAuditLog');
+    const Product = require('../models/Product');
+    const { createPackageDraft } = require('../services/affiliateCatalogService');
+    const products = ['Fiber', 'Oil', 'Shots'].map((name) => ({
+        _id: new mongoose.Types.ObjectId(), name, price: 500,
+    }));
+    const saved = [];
+    t.mock.method(Product, 'find', async () => products);
+    t.mock.method(AffiliatePackage, 'findOne', () => ({ sort: () => ({ select: async () => null }) }));
+    t.mock.method(AffiliatePackage, 'create', async (record) => {
+        const doc = new AffiliatePackage({ ...record, _id: new mongoose.Types.ObjectId() });
+        await doc.validate();
+        saved.push(doc);
+        return doc;
+    });
+    t.mock.method(AffiliateAuditLog, 'create', async (entries) => entries);
+    const actor = new mongoose.Types.ObjectId();
+    const input = {
+        code: ' silver ', name: 'Silver package', durationMonths: 1, mrp: '2999',
+        offerPrice: '2999', videoReward: '0', dailyReferralCap: 0,
+        rewardWindowDays: 30, doctorSessionsPerMonth: 0, changeReason: 'Initial package',
+        items: products.map((product, index) => ({
+            product: String(product._id), quantity: 1, unitPrice: index === 2 ? '999' : '1000',
+        })),
+    };
+    const silver = await createPackageDraft(input, actor);
+    assert.equal(silver.code, 'SILVER');
+    assert.equal(silver.offerPrice.toString(), '2999.00');
+    assert.deepEqual(silver.items.map((item) => item.unitPriceSnapshot.toString()), ['1000.00', '1000.00', '999.00']);
+    const goldInput = {
+        ...input, code: 'gold', name: 'Gold package', durationMonths: 3, mrp: '9999',
+        offerPrice: '9999', items: input.items.map((item) => ({ ...item, quantity: 3, unitPrice: '1111' })),
+    };
+    const gold = await createPackageDraft(goldInput, actor);
+    assert.equal(gold.code, 'GOLD');
+    assert.deepEqual(gold.items.map((item) => item.quantity), [3, 3, 3]);
+    assert.equal(gold.offerPrice.toString(), '9999.00');
+    assert.equal((await createPackageDraft({ ...input, code: 'new-tier' }, actor)).code, 'NEW-TIER');
+    const legacy = await createPackageDraft({
+        ...input, offerPrice: '1500', items: input.items.map(({ product, quantity }) => ({ product, quantity })),
+    }, actor);
+    assert.deepEqual(legacy.items.map((item) => item.unitPriceSnapshot.toString()), ['500.00', '500.00', '500.00']);
+    await assert.rejects(createPackageDraft({ ...input, offerPrice: '2998' }, actor), /must equal the offer price/);
+    await assert.rejects(createPackageDraft({
+        ...input, items: input.items.map((item, index) => index ? item : { ...item, unitPrice: '-1' }),
+    }, actor), /non-negative/);
+    await assert.rejects(createPackageDraft({ ...input, code: 'bad code' }, actor), /Package code/);
+    assert.equal(saved.length, 4);
+    assert.equal(new AffiliateProfile({ packageTier: 'NEW-TIER' }).validateSync()?.errors.packageTier, undefined);
+});
+
+test('commission rule drafts support custom package codes', async (t) => {
+    const AffiliateProgramConfig = require('../models/AffiliateProgramConfig');
+    const AffiliateCommissionRule = require('../models/AffiliateCommissionRule');
+    const AffiliateAuditLog = require('../models/AffiliateAuditLog');
+    const { createCommissionRule } = require('../services/affiliateCatalogService');
+    t.mock.method(AffiliateProgramConfig, 'findOne', () => ({
+        sort: () => ({ lean: async () => ({ commissionBasePolicy: 'OFFER_PRICE' }) }),
+    }));
+    t.mock.method(AffiliateCommissionRule, 'findOne', () => ({ sort: () => ({ select: async () => null }) }));
+    t.mock.method(AffiliateCommissionRule, 'create', async (record) => {
+        const doc = new AffiliateCommissionRule(record);
+        await doc.validate();
+        return doc;
+    });
+    t.mock.method(AffiliateAuditLog, 'create', async (entries) => entries);
+    const rule = await createCommissionRule({
+        packageCode: 'new-tier', commissionBase: 'OFFER_PRICE', ratePercent: '10',
+        settlementDays: 1, changeReason: 'Approved rule',
+    }, new mongoose.Types.ObjectId());
+    assert.equal(rule.packageCode, 'NEW-TIER');
+});
+
+test('checkout uses allocated prices and quantities for a custom package', async (t) => {
+    const AffiliateProgramConfig = require('../models/AffiliateProgramConfig');
+    const AffiliatePackage = require('../models/AffiliatePackage');
+    const AffiliateAuditLog = require('../models/AffiliateAuditLog');
+    const Product = require('../models/Product');
+    const Order = require('../models/Order');
+    const { createAffiliatePackageOrder } = require('../services/affiliateOrderService');
+    const config = {
+        featureEnabled: true, attributionWindowDays: 30, attributionMode: 'FIRST_CLICK',
+        visitorUniquenessDays: 30, watchThresholdSeconds: 15, dailyCapMode: 'RESERVE_ON_RECEIPT',
+        renewalMode: 'EXTEND_ACTIVE', qualifyingRenewalTier: 'SAME_TIER',
+        rewardWindowStartConvention: 'ACTIVATION_INSTANT', commissionBasePolicy: 'OFFER_PRICE',
+        partialRefundMode: 'PRO_RATA', payoutMinimum: 100, selfReferralPolicy: 'HOLD_RISK',
+        affiliateAgreementVersion: 'v1', termsVersion: 'v1', privacyVersion: 'v1',
+        supportConsentVersion: 'v1', referralConsentVersion: 'v1', kycConsentVersion: 'v1',
+    };
+    const productIds = Array.from({ length: 3 }, () => new mongoose.Types.ObjectId());
+    const packageRecord = {
+        _id: new mongoose.Types.ObjectId(), code: 'NEW-TIER', name: 'Package', version: 1,
+        durationMonths: 3, mrp: '9999', offerPrice: '9999', videoReward: '0',
+        dailyReferralCap: 0, rewardWindowDays: 30, doctorSessionsPerMonth: 0,
+        items: productIds.map((product) => ({ product, quantity: 3, nameSnapshot: 'Product', unitPriceSnapshot: '1111.00' })),
+    };
+    t.mock.method(AffiliateProgramConfig, 'findOne', () => ({ sort: () => ({ lean: async () => config }) }));
+    t.mock.method(AffiliateUser, 'findById', async () => ({ accountStatus: 'ACTIVE' }));
+    t.mock.method(AffiliatePackage, 'findOne', async () => packageRecord);
+    t.mock.method(AffiliateProfile, 'findOne', async () => ({ status: 'PENDING_PAYMENT', riskStatus: 'CLEAR' }));
+    t.mock.method(mongoose, 'startSession', async () => ({
+        withTransaction: async (callback) => callback(), endSession: async () => {},
+    }));
+    let orderLookups = 0;
+    t.mock.method(Order, 'findOne', () => ({ select: () => {
+        orderLookups += 1;
+        return orderLookups === 1 ? Promise.resolve(null) : { session: async () => null };
+    } }));
+    const quantities = [];
+    t.mock.method(Product, 'findOneAndUpdate', async (filter, update) => {
+        quantities.push([filter.stock.$gte, update.$inc.stock]);
+        return { _id: filter._id, stock: 5, images: ['image'], save: async () => {} };
+    });
+    t.mock.method(Order, 'create', async (entries) => entries);
+    t.mock.method(AffiliateAuditLog, 'create', async (entries) => entries);
+    const order = await createAffiliatePackageOrder('user', packageRecord._id, {
+        name: 'Customer', phone: '1234567890', address: 'Street', city: 'City',
+        state: 'State', postalCode: '123456', country: 'India',
+    }, 'test-key-123', {});
+    assert.equal(order.totalPrice, 9999);
+    assert.deepEqual(order.orderItems.map(({ qty, price }) => [qty, price]), [[3, 1111], [3, 1111], [3, 1111]]);
+    assert.deepEqual(quantities, [[3, -3], [3, -3], [3, -3]]);
+    assert.equal(order.packageSnapshot.code, 'NEW-TIER');
+});
+
+test('manual package drafts save names, quantities and stock without catalogue products', async (t) => {
+    const AffiliatePackage = require('../models/AffiliatePackage');
+    const AffiliateAuditLog = require('../models/AffiliateAuditLog');
+    const Product = require('../models/Product');
+    const { createPackageDraft } = require('../services/affiliateCatalogService');
+    t.mock.method(Product, 'find', () => { throw new Error('Manual products must not query the catalogue'); });
+    t.mock.method(AffiliatePackage, 'findOne', () => ({ sort: () => ({ select: async () => null }) }));
+    t.mock.method(AffiliatePackage, 'create', async (values) => {
+        const doc = new AffiliatePackage(values);
+        await doc.validate();
+        return doc;
+    });
+    t.mock.method(AffiliateAuditLog, 'create', async (entries) => entries);
+    const base = {
+        name: 'Package', mrp: '2999', offerPrice: '2999', stock: 5, durationMonths: 1,
+        videoReward: '0', dailyReferralCap: 0, rewardWindowDays: 30,
+        doctorSessionsPerMonth: 0, changeReason: 'Create package',
+    };
+    const names = ['Ayuva Fiber', 'Nabhi Oil', 'Ayuva Shots'];
+    const silver = await createPackageDraft({
+        ...base, code: 'SILVER',
+        items: names.map((name, index) => ({ name, quantity: 1, unitPrice: index === 2 ? '999' : '1000' })),
+    }, new mongoose.Types.ObjectId());
+    assert.equal(silver.stock, 5);
+    assert.deepEqual(silver.items.map((item) => item.nameSnapshot), names);
+    assert.ok(silver.items.every((item) => item.manualItemId && !item.product));
+    const gold = await createPackageDraft({
+        ...base, code: 'GOLD', mrp: '9999', offerPrice: '9999', durationMonths: 3,
+        items: names.map((name) => ({ name, quantity: 3, unitPrice: '1111' })),
+    }, new mongoose.Types.ObjectId());
+    assert.deepEqual(gold.items.map((item) => item.quantity), [3, 3, 3]);
+    assert.equal(gold.offerPrice.toString(), '9999.00');
+    await assert.rejects(createPackageDraft({
+        ...base, code: 'SILVER', stock: -1, items: [{ name: names[0], quantity: 1, unitPrice: '2999' }],
+    }, new mongoose.Types.ObjectId()), /stock must be/);
+});
+
+test('manual package checkout reserves package stock and restores it on release', async (t) => {
+    const AffiliateProgramConfig = require('../models/AffiliateProgramConfig');
+    const AffiliatePackage = require('../models/AffiliatePackage');
+    const AffiliateAuditLog = require('../models/AffiliateAuditLog');
+    const Product = require('../models/Product');
+    const Order = require('../models/Order');
+    const { createAffiliatePackageOrder, releaseReservedOrderStock } = require('../services/affiliateOrderService');
+    const config = {
+        featureEnabled: true, attributionWindowDays: 30, attributionMode: 'FIRST_CLICK',
+        visitorUniquenessDays: 30, watchThresholdSeconds: 15, dailyCapMode: 'RESERVE_ON_RECEIPT',
+        renewalMode: 'EXTEND_ACTIVE', qualifyingRenewalTier: 'SAME_TIER',
+        rewardWindowStartConvention: 'ACTIVATION_INSTANT', commissionBasePolicy: 'OFFER_PRICE',
+        partialRefundMode: 'PRO_RATA', payoutMinimum: 100, selfReferralPolicy: 'HOLD_RISK',
+        affiliateAgreementVersion: 'v1', termsVersion: 'v1', privacyVersion: 'v1',
+        supportConsentVersion: 'v1', referralConsentVersion: 'v1', kycConsentVersion: 'v1',
+    };
+    const packageRecord = {
+        _id: new mongoose.Types.ObjectId(), code: 'GOLD', name: 'Gold', version: 1,
+        stock: 1, durationMonths: 3, mrp: '9999', offerPrice: '9999', videoReward: '0',
+        dailyReferralCap: 0, rewardWindowDays: 30, doctorSessionsPerMonth: 0,
+        items: ['Fiber', 'Oil', 'Shots'].map((name) => ({
+            manualItemId: new mongoose.Types.ObjectId(), quantity: 3, nameSnapshot: name, unitPriceSnapshot: '1111',
+        })),
+    };
+    t.mock.method(AffiliateProgramConfig, 'findOne', () => ({ sort: () => ({ lean: async () => config }) }));
+    t.mock.method(AffiliateUser, 'findById', async () => ({ accountStatus: 'ACTIVE' }));
+    t.mock.method(AffiliatePackage, 'findOne', async () => packageRecord);
+    t.mock.method(AffiliateProfile, 'findOne', async () => ({ status: 'PENDING_PAYMENT', riskStatus: 'CLEAR' }));
+    t.mock.method(mongoose, 'startSession', async () => ({ withTransaction: async (cb) => cb(), endSession: async () => {} }));
+    let lookups = 0;
+    t.mock.method(Order, 'findOne', () => ({ select: () => ++lookups % 2 ? Promise.resolve(null) : { session: async () => null } }));
+    let stock = 1;
+    t.mock.method(AffiliatePackage, 'findOneAndUpdate', async () => stock > 0 ? (stock--, packageRecord) : null);
+    t.mock.method(AffiliatePackage, 'updateOne', async () => { stock++; return { matchedCount: 1 }; });
+    t.mock.method(Product, 'findOneAndUpdate', () => { throw new Error('Manual package must not reserve catalogue stock'); });
+    t.mock.method(Product, 'updateOne', () => { throw new Error('Manual package must not restore catalogue stock'); });
+    let savedOrder;
+    t.mock.method(Order, 'create', async (entries) => {
+        const doc = new Order(entries[0]);
+        await doc.validate();
+        savedOrder = doc;
+        return [doc];
+    });
+    t.mock.method(Order, 'findOneAndUpdate', async () => savedOrder);
+    t.mock.method(AffiliateAuditLog, 'create', async (entries) => entries);
+    const address = { name: 'Customer', phone: '1234567890', address: 'Street', city: 'City', state: 'State', postalCode: '123456', country: 'India' };
+    const order = await createAffiliatePackageOrder(new mongoose.Types.ObjectId(), packageRecord._id, address, 'test-key-123', {});
+    assert.equal(stock, 0);
+    assert.equal(order.totalPrice, 9999);
+    assert.deepEqual(order.orderItems.map(({ name, qty }) => [name, qty]), [['Fiber', 3], ['Oil', 3], ['Shots', 3]]);
+    await assert.rejects(createAffiliatePackageOrder(new mongoose.Types.ObjectId(), packageRecord._id, address, 'test-key-456', {}), /out of stock/);
+    await releaseReservedOrderStock(order._id);
+    assert.equal(stock, 1);
+});
+
+test('manual package stock adjustments reject invalid values and audit changes', async (t) => {
+    const AffiliatePackage = require('../models/AffiliatePackage');
+    const AffiliateAuditLog = require('../models/AffiliateAuditLog');
+    const { adjustPackageStock } = require('../services/affiliateCatalogService');
+    t.mock.method(mongoose, 'startSession', async () => ({ withTransaction: async (cb) => cb(), endSession: async () => {} }));
+    let stock = 2;
+    t.mock.method(AffiliatePackage, 'findOneAndUpdate', async (filter, update) => {
+        if (stock < filter.stock.$gte || stock > filter.stock.$lte) return null;
+        stock += update.$inc.stock;
+        return { _id: 'package', stock };
+    });
+    const audits = [];
+    t.mock.method(AffiliateAuditLog, 'create', async (entries) => { audits.push(...entries); return entries; });
+    assert.equal((await adjustPackageStock('package', 3, 'New stock', 'admin')).stock, 5);
+    assert.equal((await adjustPackageStock('package', -4, 'Correction', 'admin')).stock, 1);
+    await assert.rejects(adjustPackageStock('package', -2, 'Correction', 'admin'), /cannot be adjusted/);
+    await assert.rejects(adjustPackageStock('package', 0, 'Correction', 'admin'), /non-zero whole number/);
+    assert.equal(stock, 1);
+    assert.deepEqual(audits.map((audit) => [audit.before.stock, audit.after.stock]), [[2, 5], [5, 1]]);
+});
 
 test('checkout consents accept only their current policy versions and are audited', async (t) => {
     const AffiliateProgramConfig = require('../models/AffiliateProgramConfig');
@@ -189,12 +469,38 @@ test('video referral routes permit guest traffic with optional authentication', 
     for (const path of ['/videos/:token/start', '/videos/progress']) {
         const layer = router.stack.find((item) => item.route?.path === path && item.route.methods.post);
         assert.ok(layer, `${path} route exists`);
-        assert.equal(layer.route.stack[0].handle, optionalProtect);
+        assert.equal(layer.route.stack[0].handle, optionalVideoProtect);
     }
 
     let called = false;
-    optionalProtect({ headers: {}, cookies: {} }, {}, () => { called = true; });
+    optionalVideoProtect({ headers: {}, cookies: {} }, {}, () => { called = true; });
     assert.equal(called, true);
+});
+
+test('video authentication accepts storefront sessions but not MFA setup tokens', async (t) => {
+    const previousSecret = process.env.JWT_SECRET;
+    process.env.JWT_SECRET = 'test-video-auth-secret';
+    t.after(() => {
+        if (previousSecret === undefined) delete process.env.JWT_SECRET;
+        else process.env.JWT_SECRET = previousSecret;
+    });
+    const customer = { _id: new mongoose.Types.ObjectId(), accountStatus: 'ACTIVE' };
+    let lookups = 0;
+    t.mock.method(User, 'findById', () => {
+        lookups += 1;
+        return { select: async () => customer };
+    });
+    const token = jwt.sign({ id: String(customer._id) }, process.env.JWT_SECRET);
+    const req = { headers: { authorization: `Bearer ${token}` }, cookies: {} };
+    let called = false;
+    await optionalVideoProtect(req, {}, () => { called = true; });
+    assert.equal(called, true);
+    assert.equal(req.user, customer);
+    const setup = jwt.sign({ id: String(customer._id), purpose: 'privileged-mfa-setup' }, process.env.JWT_SECRET);
+    const setupReq = { headers: { authorization: `Bearer ${setup}` }, cookies: {} };
+    await optionalVideoProtect(setupReq, {}, () => {});
+    assert.equal(setupReq.user, undefined);
+    assert.equal(lookups, 1);
 });
 
 test('affiliate applicants can access their own status and portal settings as customers', () => {

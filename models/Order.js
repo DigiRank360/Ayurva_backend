@@ -17,9 +17,10 @@ const orderSchema = mongoose.Schema({
     orderItems: [{
         name: { type: String, required: true },
         qty: { type: Number, required: true },
-        image: { type: String, required: true },
+        image: { type: String, required: function () { return !this.affiliateItem; } },
         price: { type: Number, required: true },
-        product: { type: mongoose.Schema.Types.ObjectId, required: true, ref: 'Product' }
+        product: { type: mongoose.Schema.Types.ObjectId, required: function () { return !this.affiliateItem; }, ref: 'Product' },
+        affiliateItem: { type: mongoose.Schema.Types.ObjectId }
     }],
 
     shippingAddress: {

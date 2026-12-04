@@ -42,7 +42,8 @@ const shipWithShiprocket = asyncHandler(async (req, res) => {
             country: order.shippingAddress.country || 'India'
         },
         items: order.orderItems.map(item => ({
-            product: item.product._id,
+            product: item.product?._id || item.affiliateItem,
+            sku: item.affiliateItem ? String(item.affiliateItem).slice(-20) : undefined,
             name: item.name,
             qty: item.qty,
             price: item.price
@@ -241,7 +242,8 @@ const bulkShipOrders = asyncHandler(async (req, res) => {
                 },
                 shippingAddress: order.shippingAddress,
                 items: order.orderItems.map(item => ({
-                    product: item.product._id,
+                    product: item.product?._id || item.affiliateItem,
+                    sku: item.affiliateItem ? String(item.affiliateItem).slice(-20) : undefined,
                     name: item.name,
                     qty: item.qty,
                     price: item.price

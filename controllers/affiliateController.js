@@ -482,12 +482,20 @@ const createPackageDraft = asyncHandler(async (req, res) => {
     res.status(201).json(await catalogService.createPackageDraft(req.body, req.user._id, req));
 });
 
+const createQuickPackageDraft = asyncHandler(async (req, res) => {
+    res.status(201).json(await catalogService.createQuickPackageDraft(req.body, req.user._id, req));
+});
+
 const activatePackage = asyncHandler(async (req, res) => {
     res.json(await catalogService.activatePackage(req.params.packageId, req.user._id, req));
 });
 
 const deactivatePackage = asyncHandler(async (req, res) => {
     res.json(await catalogService.deactivatePackage(req.params.packageId, req.body.reason, req.user._id, req));
+});
+
+const adjustPackageStock = asyncHandler(async (req, res) => {
+    res.json(await catalogService.adjustPackageStock(req.params.packageId, req.body.quantity, req.body.reason, req.user._id, req));
 });
 
 const listAdminPackages = asyncHandler(async (req, res) => {
@@ -605,6 +613,7 @@ const reviewRewardAndCommissionLists = {
     createCommissionRule,
     createConfigDraft,
     createPackageDraft,
+    createQuickPackageDraft,
     createPackageOrder,
     deactivatePackage,
     getAdminConfig,
@@ -674,6 +683,7 @@ const doctorNotes = asyncHandler(async (req, res) => {
 });
 
 module.exports = {
+    adjustPackageStock,
     ...reviewRewardAndCommissionLists,
     activity,
     activateConfig,

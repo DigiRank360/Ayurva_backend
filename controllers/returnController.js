@@ -12,7 +12,7 @@ const createReturnRequest = asyncHandler(async (req, res) => {
     const { orderId, returnItems, returnType, reason, description, images } = req.body;
 
     // Validate order exists
-    const order = await Order.findById(orderId).populate('user', 'name email');
+    const order = await Order.findById(orderId);
 
     if (!order) {
         res.status(404);
@@ -20,9 +20,14 @@ const createReturnRequest = asyncHandler(async (req, res) => {
     }
 
     // Check if order belongs to user
-    if (order.user._id.toString() !== req.user._id.toString()) {
+    if (order.user.toString() !== req.user._id.toString()) {
         res.status(401);
         throw new Error('Not authorized to return this order');
+    }
+
+    if (order.packageSnapshot?.stockMode === 'PACKAGE') {
+        res.status(409);
+        throw new Error('Returns for manually configured affiliate packages require support assistance.');
     }
 
     // Check if order is delivered

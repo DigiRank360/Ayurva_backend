@@ -72,7 +72,26 @@ async function createAffiliatePackageOrder(userId, packageId, shippingAddressInp
         }
         const attribution = await resolveOrderAttribution(req, userId, session);
         const orderItems = [];
+        const manualPackage = affiliatePackage.stock != null;
+        if (manualPackage) {
+            const reserved = await AffiliatePackage.findOneAndUpdate({
+                _id: affiliatePackage._id, active: true, stock: { $gte: 1 },
+                effectiveFrom: { $lte: new Date() },
+                $or: [{ effectiveTo: null }, { effectiveTo: { $gt: new Date() } }],
+            }, { $inc: { stock: -1 } }, { new: true, session });
+            if (!reserved) throw orderError('This affiliate package is unavailable or out of stock.', 409);
+        }
         for (const item of affiliatePackage.items) {
+            if (manualPackage) {
+                if (!item.manualItemId || item.product) throw orderError('Package products are not configured correctly.', 503);
+                orderItems.push({
+                    name: item.nameSnapshot,
+                    qty: item.quantity,
+                    price: Number(item.unitPriceSnapshot.toString()),
+                    affiliateItem: item.manualItemId,
+                });
+                continue;
+            }
             const product = await Product.findOneAndUpdate(
                 { _id: item.product, isActive: true, stock: { $gte: item.quantity } },
                 { $inc: { stock: -item.quantity } },
@@ -101,8 +120,10 @@ async function createAffiliatePackageOrder(userId, packageId, shippingAddressInp
             dailyReferralCap: affiliatePackage.dailyReferralCap,
             rewardWindowDays: affiliatePackage.rewardWindowDays,
             doctorSessionsPerMonth: affiliatePackage.doctorSessionsPerMonth,
+            stockMode: manualPackage ? 'PACKAGE' : 'PRODUCT',
             items: affiliatePackage.items.map((item) => ({
                 product: item.product,
+                affiliateItem: item.manualItemId,
                 quantity: item.quantity,
                 name: item.nameSnapshot,
                 unitPrice: item.unitPriceSnapshot.toString(),
@@ -153,6 +174,25 @@ async function createRetailOrderAttribution(req, userId, orderId, session) {
     return attribution;
 }
 
+async function restoreOrderStock(order, session) {
+    if (order.purchaseType === 'AFFILIATE_PACKAGE' && order.packageSnapshot?.stockMode === 'PACKAGE') {
+        const result = await AffiliatePackage.updateOne(
+            { _id: order.affiliatePackage, stock: { $gte: 0 } },
+            { $inc: { stock: 1 } },
+            { session },
+        );
+        if (result.matchedCount !== 1) throw orderError('Package stock could not be restored.', 409);
+        return;
+    }
+    for (const item of order.orderItems) {
+        await Product.updateOne(
+            { _id: item.product },
+            { $inc: { stock: item.qty }, $set: { inStock: true } },
+            { session },
+        );
+    }
+}
+
 async function releaseReservedOrderStock(orderId) {
     return runInTransaction(async (session) => {
         const order = await Order.findOneAndUpdate(
@@ -161,13 +201,7 @@ async function releaseReservedOrderStock(orderId) {
             { new: true, session },
         );
         if (!order) return null;
-        for (const item of order.orderItems) {
-            await Product.updateOne(
-                { _id: item.product },
-                { $inc: { stock: item.qty }, $set: { inStock: true } },
-                { session },
-            );
-        }
+        await restoreOrderStock(order, session);
         return order;
     });
 }
@@ -186,5 +220,6 @@ module.exports = {
     createRetailOrderAttribution,
     orderError,
     releaseReservedOrderStock,
+    restoreOrderStock,
     validateShippingAddress,
 };

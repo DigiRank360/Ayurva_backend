@@ -41,6 +41,31 @@ const protect = async (req, res, next) => {
     }
 };
 
+const optionalVideoProtect = async (req, res, next) => {
+    const token = getRequestToken(req);
+    if (!token) return require('./affiliateAuthMiddleware').optionalAffiliateProtect(req, res, next);
+    if (!process.env.JWT_SECRET) return next(new Error('JWT_SECRET is not configured.'));
+    let decoded;
+    try {
+        decoded = jwt.verify(token, process.env.JWT_SECRET);
+    } catch (error) {
+        if (error.name === 'JsonWebTokenError' || error.name === 'TokenExpiredError') return next();
+        return next(error);
+    }
+    if (decoded.aud === 'affiliate') return require('./affiliateAuthMiddleware').optionalAffiliateProtect(req, res, next);
+    if (decoded.aud || decoded.purpose || !decoded.id) return next();
+    try {
+        const user = await User.findById(decoded.id).select('-password');
+        if (user && (!user.accountStatus || user.accountStatus === 'ACTIVE')) {
+            req.user = user;
+            req.auth = decoded;
+        }
+        return next();
+    } catch (error) {
+        return next(error);
+    }
+};
+
 const requireMfaSetup = (req, res, next) => {
     if (req.auth?.purpose !== 'privileged-mfa-setup'
         || req.user.mfaEnabled
@@ -59,4 +84,4 @@ const admin = (req, res, next) => {
     }
 };
 
-module.exports = { protect, requireMfaSetup, admin, getRequestToken };
+module.exports = { protect, optionalVideoProtect, requireMfaSetup, admin, getRequestToken };

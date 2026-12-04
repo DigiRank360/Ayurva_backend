@@ -16,4 +16,8 @@ Configure `AFFILIATE_CORS_ALLOWED_ORIGINS` as a comma-separated list of deployed
 
 Package checkout records consent for the active affiliate agreement, terms of service, and privacy notice versions. Consent requests must use the corresponding active policy version; activation requires the latest consent for each version to be granted.
 
+Admins can create package drafts with their own package code, name, duration, MRP, offer price, and active products. Reusing a code creates a new version of that tier; activating it replaces the currently active version for that code. Configure an approved commission rule for each code before attributed sales.
+
+Each product line requires a quantity and a package-specific unit price. The sum of unit prices multiplied by quantities must exactly equal the offer price; it need not equal the product catalogue total. Unit prices use whole paise, so some totals cannot be represented for certain combinations of quantities. These unit prices are recorded in order snapshots. Partial product refunds remain disabled; the existing refund process permits full-order refunds only.
+
 The original `server.js` remains available for the existing combined API deployment and admin integrations. Run only one API process per port.

@@ -7,6 +7,6 @@ const affiliateVisitorRewardLockSchema = new mongoose.Schema({
     expiresAt: { type: Date, required: true, index: true },
 }, { timestamps: true, strict: 'throw' });
 
-affiliateVisitorRewardLockSchema.index({ affiliate: 1, visitorKey: 1 }, { unique: true });
+
 
 module.exports = mongoose.model('AffiliateVisitorRewardLock', affiliateVisitorRewardLockSchema);
